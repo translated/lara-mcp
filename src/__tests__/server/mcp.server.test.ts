@@ -18,6 +18,27 @@ vi.mock("@translated/lara", async (importOriginal) => {
   };
 });
 
+// The MCP SDK Server is replaced by a handler registry, so the test can invoke the very handlers
+// getMcpServer registered.
+const { handlers } = vi.hoisted(() => ({ handlers: new Map<string, any>() }));
+
+vi.mock("@modelcontextprotocol/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@modelcontextprotocol/server")>()),
+  Server: vi.fn(function () { return {
+    setRequestHandler: (method: string, handler: any) => handlers.set(method, handler),
+    getClientVersion: () => undefined,
+  }; }),
+}));
+
+vi.mock("../../mcp/tools.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../mcp/tools.js")>()),
+  CallTool: vi.fn(async () => ({ content: [] })),
+}));
+vi.mock("../../mcp/resources.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../mcp/resources.js")>()),
+  ReadResource: vi.fn(async () => ({ contents: [] })),
+}));
+
 const { default: getMcpServer } = await import("../../mcp/server.js");
 
 describe("getMcpServer Lara client headers", () => {
@@ -37,5 +58,25 @@ describe("getMcpServer Lara client headers", () => {
       PACKAGE_VERSION
     );
     expect(setExtraHeader).toHaveBeenCalledTimes(2);
+  });
+
+  it("names the calling assistant in X-Lara-Client on each request", async () => {
+    getMcpServer("test-id", "test-secret");
+    const setExtraHeader = instances[0].client.setExtraHeader;
+    const clientHeader = () => setExtraHeader.mock.calls.filter(([name]: string[]) => name === "X-Lara-Client").at(-1)?.[1];
+    const call = (params: Record<string, unknown>, ctx?: unknown) =>
+      handlers.get("tools/call")({ method: "tools/call", params: { name: "translate", arguments: {}, ...params } }, ctx);
+
+    await call({ _meta: { "openai/userAgent": "x" } });
+    expect(clientHeader()).toBe("MCP-chatgpt");
+
+    await call({}, { mcpReq: { envelope: { "io.modelcontextprotocol/clientInfo": { name: "claude-ai" } } } });
+    expect(clientHeader()).toBe("MCP-claude");
+
+    await call({}, { http: { req: new Request("http://mcp/v1", { headers: { "user-agent": "Cursor/1.7.2" } }) } });
+    expect(clientHeader()).toBe("MCP-cursor");
+
+    await handlers.get("resources/read")({ method: "resources/read", params: { uri: "lara://memories" } });
+    expect(clientHeader()).toBe("MCP");
   });
 });
