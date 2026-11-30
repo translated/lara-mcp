@@ -227,7 +227,8 @@ function translateFieldsIn(args: unknown): {
 /**
  * Which assistant made the call, as a closed vocabulary shared with mcp-private: raw client names
  * and user agents are never reported, only the bucket they fall in. First match wins, so the
- * narrower names come first.
+ * narrower names come first. The bucket is also sent to Lara as X-Lara-Client (`MCP-<bucket>`):
+ * renaming one changes that too.
  */
 const CLIENTS: ReadonlyArray<[RegExp, string]> = [
   [/openai|chatgpt/i, "chatgpt"],

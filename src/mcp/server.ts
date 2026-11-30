@@ -1,4 +1,4 @@
-import { CLIENT_INFO_META_KEY, Server, type Implementation } from "@modelcontextprotocol/server";
+import { CLIENT_INFO_META_KEY, Server, type Implementation, type ServerContext } from "@modelcontextprotocol/server";
 import { Credentials, Translator } from "@translated/lara";
 import { CallTool, ListTools } from "./tools.js";
 import { ListResources, ListResourceTemplates, ReadResource } from "./resources.js";
@@ -62,7 +62,12 @@ export default function getMcpServer(
   const metrics = createMetricsContext(lara);
 
   server.setRequestHandler('tools/list', ListTools);
-  server.setRequestHandler('tools/call', (request, ctx) => {
+  /**
+   * The calling assistant, also named to Lara in X-Lara-Client (`MCP-<client>`). Setting it on the
+   * Translator is safe: HTTP builds a fresh server and Translator per request, and a STDIO process
+   * serves a single client.
+   */
+  const identify = (request: { params: { _meta?: unknown } }, ctx?: ServerContext) => {
     // clientInfo rides on every 2026-07-28 request's envelope, which the SDK lifts out of `_meta`
     // before the handler sees it; on 2025-era connections it is what the initialize handshake said.
     // On the stateless 2025 HTTP fallback the handshake went to another server instance, and the
@@ -71,22 +76,26 @@ export default function getMcpServer(
     const clientInfo =
       (envelope?.[CLIENT_INFO_META_KEY] as Partial<Implementation> | undefined) ??
       server.getClientVersion();
-    return CallTool(request, lara, metrics, {
-      client: clientFor(
-        clientInfo?.name,
-        request.params._meta,
-        ctx?.http?.req?.headers.get("user-agent")
-      ),
-      clientVersion: clientVersionFor(clientInfo?.version),
-    }, ctx);
-  });
+    const client = clientFor(
+      clientInfo?.name,
+      request.params._meta,
+      ctx?.http?.req?.headers.get("user-agent")
+    );
+    laraClient?.setExtraHeader?.("X-Lara-Client", client ? `MCP-${client}` : "MCP");
+    return { client, clientVersion: clientVersionFor(clientInfo?.version) };
+  };
+
+  server.setRequestHandler('tools/call', (request, ctx) =>
+    CallTool(request, lara, metrics, identify(request, ctx), ctx)
+  );
 
   // -- Resources
   server.setRequestHandler('resources/templates/list', ListResourceTemplates);
   server.setRequestHandler('resources/list', ListResources);
-  server.setRequestHandler('resources/read', (request) =>
-    ReadResource(request, lara)
-  );
+  server.setRequestHandler('resources/read', (request, ctx) => {
+    identify(request, ctx);
+    return ReadResource(request, lara);
+  });
 
   logger.debug("Request handlers set!");
 
